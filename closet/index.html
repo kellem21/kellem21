@@ -42,6 +42,13 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.02em}
 .stage-col{min-height:0;display:flex;flex-direction:column;gap:10px}
 .stage-col .stage-wrap{flex:1}
 .stage-tools{display:flex;justify-content:space-between;gap:8px;max-width:520px;width:100%;margin:0 auto}
+.stage .aiimg{inset:0;width:100%;height:100%;object-fit:cover;z-index:20;background:var(--stage)}
+.gen{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(238,238,240,.72);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);font-size:14px;font-weight:600;text-align:center;padding:20px}
+.gen i{width:34px;height:34px;border-radius:50%;border:3px solid #d4d4d8;border-top-color:var(--ink);animation:spin .8s linear infinite}
+.gen small{font-weight:400;color:var(--muted)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.badge{position:absolute;top:10px;left:10px;z-index:25;padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.9);font-size:12px;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.pill.ai{background:linear-gradient(135deg,#18181b,#4338ca);color:#fff;border-color:transparent}
 .stage .hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;color:var(--muted);font-size:13px;width:80%;pointer-events:auto}
 .rails{display:flex;flex-direction:column;gap:8px;min-height:0}
 .rail-h{display:flex;justify-content:space-between;align-items:baseline;padding:0 2px}
@@ -147,12 +154,16 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.02em}
       <div class="stage" id="stage">
         <img class="body" id="bodyImg" alt="">
         <div id="layers"></div>
+        <img class="aiimg hidden" id="aiImg" alt="AI try-on">
+        <button class="badge hidden" id="aiBadge">AI look · show layers</button>
+        <div class="gen hidden" id="gen"><i></i><div>Dressing you…<br><small>Usually 10–30 seconds</small></div></div>
         <div class="hint hidden" id="photoHint">Add your photos in <b>Me</b> to see outfits on you.</div>
       </div>
     </div>
     <div class="stage-tools">
       <button class="pill" id="adjustBtn" title="Adjust how clothes sit on you">Adjust fit</button>
-      <div style="display:flex;gap:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="pill ai" id="aiBtn">✨ AI try-on</button>
         <button class="pill" id="shuffleBtn" title="Random outfit">Shuffle</button>
         <button class="pill dark" id="saveBtn">Save outfit</button>
       </div>
@@ -192,6 +203,14 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.02em}
     <div class="top"><h1>Me</h1></div>
     <p class="note">Full-body photos, arms relaxed, standing straight. Use a plain wall and good light if you can. The app cuts you out of the background and scales each view to the same height, so clothes line up.</p>
     <div class="photos" id="photoSlots"></div>
+    <div class="section">
+      <h2>AI try-on</h2>
+      <p class="note">Generates a realistic photo of you in the outfit with Google's Gemini image model. Get a key at <b>aistudio.google.com</b> → <b>Get API key</b>. The key is stored only on this device. Tapping ✨ sends that view's photo and the clothing pictures to Google. On Google's free tier, Google may use what you send to improve its products.</p>
+      <label class="field"><span>Gemini API key</span><input type="password" id="aiKey" placeholder="Paste your key" autocomplete="off"></label>
+      <label class="field"><span>Model</span><select id="aiModel"><option value="">Save your key to load models</option></select></label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="pill dark" id="aiSave">Save &amp; check key</button><button class="pill" id="aiClear">Clear AI images</button></div>
+      <p class="note" id="aiStatus"></p>
+    </div>
     <div class="section">
       <h2>Your data</h2>
       <p class="note">Everything stays on this device (browser storage). Nothing is uploaded anywhere. Export a backup to move it to another device.</p>
@@ -307,7 +326,7 @@ const MANNEQUIN = svgURL('0 0 600 900', `<g fill="#d6d6da"><circle cx="300" cy="
 /* ================= state ================= */
 const VIEWS = ['front', 'back', 'right', 'left'];
 const VIEW_LABEL = { front:'Front', back:'Back', right:'Side', left:'Side 2' };
-const S = { items: [], outfits: [], photos: {}, fits: {}, sel: {}, view: 'front', adjusting: false, activeCat: null, closetMode: 'closet', catFilter: 'all' };
+const S = { ai: {}, aiCfg: { key: '', model: '' }, aiShow: true, generating: false, items: [], outfits: [], photos: {}, fits: {}, sel: {}, view: 'front', adjusting: false, activeCat: null, closetMode: 'closet', catFilter: 'all' };
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -399,6 +418,17 @@ async function renderStage() {
   if (tok !== renderToken) return;
   $('#layers').innerHTML = items.map((it, k) => { const b = boxes[k];
     return `<img class="layer${S.adjusting && S.activeCat === it.cat ? ' active' : ''}" data-cat="${it.cat}" src="${it.src}" style="left:${b.left}%;top:${b.top}%;width:${b.width}%;height:${b.height}%;transform:scaleX(${b.sx});z-index:${CAT[it.cat].z}" alt="">`; }).join('');
+  showAI();
+}
+const lookKey = (sel = S.sel, view = S.view) => view + '|' + CATS.map(c => sel[c.id] || '-').join(',') + '|' + (S.photoRev?.[view] || 0);
+function showAI() {
+  const url = S.ai[lookKey()], show = !!url && S.aiShow && !S.adjusting;
+  $('#aiImg').classList.toggle('hidden', !show); if (show) $('#aiImg').src = url;
+  $('#aiBadge').classList.toggle('hidden', !url || S.adjusting);
+  $('#aiBadge').textContent = show ? 'AI look · show layers' : 'Layers · show AI look';
+  $('#gen').classList.toggle('hidden', !S.generating);
+  $('#aiBtn').textContent = url ? '✨ Regenerate' : '✨ AI try-on';
+  $('#aiBtn').disabled = S.generating;
 }
 
 /* ================= render: rails ================= */
@@ -443,7 +473,8 @@ async function snapshot(sel, view) {
 }
 $('#saveBtn').onclick = async () => {
   const sel = { ...S.sel }; if (!Object.values(sel).some(Boolean)) return toast('Pick some clothes first');
-  const thumb = await snapshot(sel, S.view);
+  const ai = S.ai[lookKey()];
+  const thumb = ai && S.aiShow ? await shrink(ai, 400, 600) : await snapshot(sel, S.view);
   S.outfits.unshift({ id: uid(), sel, view: S.view, thumb, date: Date.now() }); await save('outfits');
   renderOutfits(); toast('Outfit saved');
 };
@@ -551,6 +582,88 @@ function editItem(it) {
   };
 }
 
+/* ================= AI try-on (Gemini) ================= */
+const API = 'https://generativelanguage.googleapis.com/v1beta';
+const PREFERRED = ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'];
+async function shrink(src, W, H) { const i = await loadImg(src), c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'), sc = Math.max(W / i.width, H / i.height); x.drawImage(i, (W - i.width * sc) / 2, (H - i.height * sc) / 2, i.width * sc, i.height * sc); return c.toDataURL('image/jpeg', .85); }
+// flatten any image (SVG, transparent webp…) onto a background as base64 JPEG
+async function flat(src, W, H, bg) { const i = await loadImg(src), c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'); x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  const a = (i.width || 1) / (i.height || 1), sc = Math.min(W * .9 / a, H * .9); const w = sc * a, h = sc;
+  x.drawImage(i, (W - w) / 2, (H - h) / 2, w, h); return c.toDataURL('image/jpeg', .9).split(',')[1]; }
+async function apiErr(r) { let m = r.status + ''; try { const j = await r.json(); m = j.error?.message || m; } catch {} const e = new Error(m); e.status = r.status; return e; }
+async function listModels(key) {
+  const out = []; let tok = '';
+  do { const r = await fetch(`${API}/models?pageSize=200${tok ? '&pageToken=' + tok : ''}`, { headers: { 'x-goog-api-key': key } });
+    if (!r.ok) throw await apiErr(r); const j = await r.json(); out.push(...(j.models || [])); tok = j.nextPageToken || ''; } while (tok);
+  const ids = out.filter(m => /image|banana/i.test(m.name) && !/imagen/i.test(m.name)).map(m => ({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name }));
+  const rank = id => { const i = PREFERRED.findIndex(p => id === p || id.startsWith(p)); return i < 0 ? 99 : i; };
+  return ids.sort((a, b) => rank(a.id) - rank(b.id));
+}
+function extractImage(j) {
+  for (const c of j.candidates || []) for (const p of c.content?.parts || []) { const d = p.inlineData || p.inline_data; if (d?.data) return `data:${d.mimeType || d.mime_type || 'image/png'};base64,${d.data}`; }
+  for (const st of j.steps || []) for (const c of st.content || []) if (c.type === 'image' && c.data) return `data:${c.mime_type || 'image/png'};base64,${c.data}`;
+  if (j.output_image?.data) return `data:${j.output_image.mime_type || 'image/png'};base64,${j.output_image.data}`;
+  const why = j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason || j.candidates?.[0]?.content?.parts?.find(p => p.text)?.text;
+  throw new Error(why ? 'No image returned: ' + String(why).slice(0, 160) : 'No image returned');
+}
+// standard generateContent first; fall back to the newer Interactions API if that shape is rejected
+async function generate(model, key, text, images) {
+  const h = { 'Content-Type': 'application/json', 'x-goog-api-key': key };
+  const tries = [
+    () => fetch(`${API}/models/${model}:generateContent`, { method: 'POST', headers: h, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text }, ...images.map(d => ({ inline_data: { mime_type: 'image/jpeg', data: d } }))] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '2:3' } } }) }),
+    () => fetch(`${API}/models/${model}:generateContent`, { method: 'POST', headers: h, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text }, ...images.map(d => ({ inline_data: { mime_type: 'image/jpeg', data: d } }))] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } }) }),
+    () => fetch(`${API}/interactions`, { method: 'POST', headers: { ...h, 'Api-Revision': '2026-05-20' }, body: JSON.stringify({ model, input: [{ type: 'text', text }, ...images.map(d => ({ type: 'image', mime_type: 'image/jpeg', data: d }))], response_format: { type: 'image', aspect_ratio: '2:3' } }) }),
+  ];
+  let last;
+  for (const t of tries) { const r = await t(); if (r.ok) return extractImage(await r.json()); last = await apiErr(r); if (![400, 404].includes(r.status)) break; }
+  throw last;
+}
+const VIEW_TEXT = { front: 'facing the camera (front view)', back: 'seen from behind (back view)', right: 'in profile facing right (side view)', left: 'in profile facing left (side view)' };
+async function aiTryOn() {
+  if (S.generating) return;
+  if (!S.aiCfg.key || !S.aiCfg.model) { go('me'); $('#aiKey').focus(); return toast('Add your Gemini API key first'); }
+  const photo = S.photos[S.view]; if (!photo) { go('me'); return toast('Add a ' + VIEW_LABEL[S.view].toLowerCase() + ' photo first'); }
+  const items = selectedItems(); if (!items.length) return toast('Pick some clothes first');
+  const key = lookKey(); S.generating = true; showAI();
+  try {
+    const imgs = [await flat(photo, 768, 1152, '#eeeef0'), ...await Promise.all(items.map(i => flat(i.src, 640, 640, '#ffffff')))];
+    const list = items.map((i, n) => `Image ${n + 2}: ${CAT[i.cat].label.replace(/s$/, '').toLowerCase()} — "${i.name}"`).join('\n');
+    const hasBottom = items.some(i => i.cat === 'bottom'), hasTop = items.some(i => i.cat === 'top' || i.cat === 'outer'), hasShoes = items.some(i => i.cat === 'shoes');
+    const text = `Virtual try-on. Image 1 is a full-body photo of me, ${VIEW_TEXT[S.view]}. The other images are clothing items:\n${list}\n\n` +
+      `Create one photorealistic full-body photo of the SAME person from image 1 wearing exactly these clothing items together as a complete outfit. ` +
+      `Keep my identity, face, skin tone, hairstyle, body shape, proportions, height and pose exactly as in image 1, and keep the same camera angle (${VIEW_TEXT[S.view]}). ` +
+      `Reproduce each garment's colour, pattern, material and details faithfully, with a natural fit, folds and drape on my body. ` +
+      `${hasBottom ? 'Replace the shorts I am wearing with the bottoms provided. ' : 'Keep the shorts I am wearing. '}${hasTop ? '' : 'Keep my upper body shirtless as in the photo. '}${hasShoes ? '' : 'Keep my feet bare. '}` +
+      `Plain light grey seamless studio background, soft even studio lighting so my face and body are clearly lit, entire body visible from head to feet with a little space around, portrait orientation. Fashion catalogue photo. No text or watermark.`;
+    const url = await generate(S.aiCfg.model, S.aiCfg.key, text, imgs);
+    S.ai[key] = await shrink(url, 800, 1200);
+    const keys = Object.keys(S.ai); if (keys.length > 40) for (const k of keys.slice(0, keys.length - 40)) delete S.ai[k];
+    await save('ai'); S.aiShow = true;
+  } catch (e) {
+    toast(e.status === 403 || e.status === 401 ? 'Key rejected, check it in Me' : e.status === 429 ? 'Rate limit hit, try again in a minute' : 'AI try-on failed: ' + e.message);
+    console.warn(e);
+  } finally { S.generating = false; renderStage(); }
+}
+$('#aiBtn').onclick = aiTryOn;
+$('#aiBadge').onclick = () => { S.aiShow = !S.aiShow; showAI(); };
+function renderAiCfg(models) {
+  $('#aiKey').value = S.aiCfg.key;
+  const ms = models || (S.aiCfg.model ? [{ id: S.aiCfg.model, label: S.aiCfg.model }] : []);
+  $('#aiModel').innerHTML = ms.length ? ms.map(m => `<option value="${esc(m.id)}"${m.id === S.aiCfg.model ? ' selected' : ''}>${esc(m.label)} (${esc(m.id)})</option>`).join('') : '<option value="">Save your key to load models</option>';
+}
+$('#aiSave').onclick = async () => {
+  const key = $('#aiKey').value.trim(); if (!key) return;
+  $('#aiStatus').textContent = 'Checking key…';
+  try { const ms = await listModels(key); if (!ms.length) throw new Error('This key has no image models available');
+    S.aiCfg = { key, model: ms.find(m => m.id === S.aiCfg.model) ? S.aiCfg.model : ms[0].id }; await save('aiCfg'); renderAiCfg(ms);
+    $('#aiStatus').textContent = `Key works. Using ${S.aiCfg.model}. Go to Dress me and tap ✨ AI try-on.`;
+  } catch (e) { $('#aiStatus').textContent = 'Could not use that key: ' + e.message; }
+};
+$('#aiModel').onchange = e => { S.aiCfg.model = e.target.value; save('aiCfg'); };
+$('#aiClear').onclick = async () => { S.ai = {}; await save('ai'); renderStage(); toast('AI images cleared'); };
+
 /* ================= outfits ================= */
 function renderOutfits() {
   $('#outfitGrid').innerHTML = S.outfits.map(o => `<button class="ocard" data-id="${o.id}"><img src="${o.thumb}" alt="" loading="lazy"><div class="meta">${new Date(o.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</div></button>`).join('')
@@ -582,7 +695,7 @@ $('#photoSlots').addEventListener('click', async e => {
     <div class="actions"><button class="btn" id="cx">Cancel</button><button class="btn dark" id="ok">Use photo</button></div>`);
   $('#rb').onchange = async e => { src = await makeBody(raw, e.target.checked); $('#pv').src = src; };
   $('#cx').onclick = closeSheet;
-  $('#ok').onclick = async () => { S.photos[v] = src; await save('photos'); closeSheet(); renderMe(); renderStage(); };
+  $('#ok').onclick = async () => { S.photos[v] = src; S.photoRev = { ...S.photoRev, [v]: Date.now() }; save('photoRev'); await save('photos'); closeSheet(); renderMe(); renderStage(); };
 });
 $('#exportBtn').onclick = () => {
   const blob = new Blob([JSON.stringify({ v: 1, items: S.items.filter(i => !i.starter), hidden: S.items.filter(i => i.starter && i.hidden).map(i => i.id), outfits: S.outfits, photos: S.photos, fits: S.fits, sel: S.sel })], { type: 'application/json' });
@@ -612,7 +725,8 @@ function renderAll() { renderRails(); renderStage(); renderAdjust(); renderClose
 
 /* ================= boot ================= */
 (async () => {
-  const [items, outfits, photos, fits, sel] = await Promise.all(['items', 'outfits', 'photos', 'fits', 'sel'].map(k => DB.get(k)));
+  const [items, outfits, photos, fits, sel, ai, aiCfg, photoRev] = await Promise.all(['items', 'outfits', 'photos', 'fits', 'sel', 'ai', 'aiCfg', 'photoRev'].map(k => DB.get(k)));
+  S.ai = ai || {}; S.aiCfg = aiCfg || S.aiCfg; S.photoRev = photoRev || {};
   // starters are rebuilt from code each load; only their hidden flag is stored
   const stored = items || [];
   S.items = [...STARTERS.map(s => ({ ...s, hidden: !!stored.find(i => i.id === s.id)?.hidden })), ...stored.filter(i => !i.starter)];
@@ -621,7 +735,7 @@ function renderAll() { renderRails(); renderStage(); renderAdjust(); renderClose
   if (!photos && window.PRELOAD_PHOTOS) { S.photos = { ...window.PRELOAD_PHOTOS }; save('photos'); }
   S.sel = sel || { top: 's-tee-white', bottom: 's-jeans-blue', shoes: 's-snk-white' };
   if (!items) save('items');
-  renderAll();
+  renderAll(); renderAiCfg();
 })();
 </script>
 </body>
